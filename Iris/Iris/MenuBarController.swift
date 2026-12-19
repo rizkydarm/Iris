@@ -2,6 +2,7 @@ import Cocoa
 import AVFoundation
 import ServiceManagement
 import Sparkle
+import os.log
 
 // MARK: - Menu Bar Icon Styles
 enum MenuBarIconStyle: Int, CaseIterable {
@@ -31,17 +32,20 @@ enum MenuBarIconStyle: Int, CaseIterable {
 
 class MenuBarController: NSObject {
 
+    private static let logger = Logger(subsystem: "com.iris.app", category: "MenuBarController")
+
     // MARK: - Properties
     private var statusItem: NSStatusItem?
     private weak var circularWindow: CircularWindow?
     private var cameraManager: CameraManager
-    private var currentIconStyle: MenuBarIconStyle = .almondEye
+    private var currentIconStyle: MenuBarIconStyle
     private var hotkeyRecorderPanel: NSPanel?
     var updaterController: SPUStandardUpdaterController?
 
     // MARK: - Initialization
     init(cameraManager: CameraManager) {
         self.cameraManager = cameraManager
+        self.currentIconStyle = MenuBarIconStyle(rawValue: PreferencesManager.shared.iconStyle) ?? .almondEye
         super.init()
 
         // Observe camera device changes
@@ -66,21 +70,21 @@ class MenuBarController: NSObject {
 
     // MARK: - Setup
     func setupMenuBar() {
-        debugLog("setupMenuBar() called")
+        Self.logger.debug("setupMenuBar() called")
 
         // Create status item
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        debugLog("statusItem created: \(statusItem != nil)")
+        Self.logger.debug("statusItem created: \(self.statusItem != nil)")
 
         guard let statusItem = statusItem else {
-            debugLog("ERROR - statusItem is nil!")
+            Self.logger.error("statusItem is nil")
             return
         }
         guard let button = statusItem.button else {
-            debugLog("ERROR - button is nil!")
+            Self.logger.error("statusItem button is nil")
             return
         }
-        debugLog("button obtained")
+        Self.logger.debug("button obtained")
 
         // Set icon based on current style
         updateMenuBarIcon()
@@ -512,8 +516,9 @@ class MenuBarController: NSObject {
 
     @objc func cycleIconStyle() {
         currentIconStyle = currentIconStyle.next
+        PreferencesManager.shared.iconStyle = currentIconStyle.rawValue
         updateMenuBarIcon()
-        debugLog("Icon style changed to: \(currentIconStyle.displayName)")
+        Self.logger.debug("Icon style changed to: \(self.currentIconStyle.displayName)")
     }
 
     // MARK: - Menu Creation
@@ -751,8 +756,9 @@ class MenuBarController: NSObject {
     @objc func selectIconStyle(_ sender: NSMenuItem) {
         guard let style = MenuBarIconStyle(rawValue: sender.tag) else { return }
         currentIconStyle = style
+        PreferencesManager.shared.iconStyle = style.rawValue
         updateMenuBarIcon()
-        debugLog("Icon style changed to: \(style.displayName)")
+        Self.logger.debug("Icon style changed to: \(style.displayName)")
     }
 
     @objc func toggleHotkeyEnabled() {
@@ -904,20 +910,5 @@ class MenuBarController: NSObject {
         alert.runModal()
     }
 
-    private func debugLog(_ message: String) {
-        let logMessage = "[\(Date())] MenuBar: \(message)\n"
-        let logPath = "/tmp/iris_debug.log"
 
-        if let data = logMessage.data(using: .utf8) {
-            if FileManager.default.fileExists(atPath: logPath) {
-                if let handle = FileHandle(forWritingAtPath: logPath) {
-                    handle.seekToEndOfFile()
-                    handle.write(data)
-                    handle.closeFile()
-                }
-            } else {
-                FileManager.default.createFile(atPath: logPath, contents: data, attributes: nil)
-            }
-        }
-    }
 }

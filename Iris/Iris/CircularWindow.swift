@@ -12,11 +12,10 @@ class CircularWindow: NSWindow {
     init(cameraManager: CameraManager, size: CGFloat = 200) {
         self.cameraManager = cameraManager
 
-        let savedPosition = PreferencesManager.shared.windowPosition
         let screenRect = NSScreen.main?.visibleFrame ?? .zero
 
         let origin: CGPoint
-        if savedPosition.x > 0 && savedPosition.y > 0 {
+        if let savedPosition = PreferencesManager.shared.windowPosition {
             let savedRect = CGRect(origin: savedPosition, size: CGSize(width: size, height: size))
             if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(savedRect) }) {
                 origin = savedPosition
@@ -43,6 +42,7 @@ class CircularWindow: NSWindow {
 
     private func configureWindow() {
         self.level = .floating
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = true
@@ -65,6 +65,7 @@ class CircularWindow: NSWindow {
     func show() {
         self.orderFrontRegardless()
         cameraManager.startSession()
+        PreferencesManager.shared.windowVisible = true
 
         // Apply mirror setting
         circularView.setMirrored(PreferencesManager.shared.mirrorView)
@@ -73,6 +74,7 @@ class CircularWindow: NSWindow {
     func hide() {
         self.orderOut(nil)
         cameraManager.stopSession()
+        PreferencesManager.shared.windowVisible = false
     }
 
     func setMirrored(_ mirrored: Bool) {
@@ -104,7 +106,6 @@ class ResizableCircularView: CircularContentView {
     // MARK: - Hover State
     private var isHoveringEdge = false
     private var isHoveringInside = false
-    private var cursorPushed = false
 
     // MARK: - Constants
     private let edgeThreshold: CGFloat = 18
@@ -296,9 +297,24 @@ class ResizableCircularView: CircularContentView {
         case .resizing:
             let currentMouse = NSEvent.mouseLocation
 
-            // Calculate size based on distance from anchor to mouse
-            let dx = abs(currentMouse.x - anchorCorner.x)
-            let dy = abs(currentMouse.y - anchorCorner.y)
+            // Calculate signed distance from anchor corner so dragging past
+            // the anchor clamps cleanly to minSize instead of bouncing larger.
+            let dx: CGFloat
+            let dy: CGFloat
+            switch resizeQuadrant {
+            case .topRight:
+                dx = currentMouse.x - anchorCorner.x
+                dy = currentMouse.y - anchorCorner.y
+            case .topLeft:
+                dx = anchorCorner.x - currentMouse.x
+                dy = currentMouse.y - anchorCorner.y
+            case .bottomRight:
+                dx = currentMouse.x - anchorCorner.x
+                dy = anchorCorner.y - currentMouse.y
+            case .bottomLeft:
+                dx = anchorCorner.x - currentMouse.x
+                dy = anchorCorner.y - currentMouse.y
+            }
             var newSize = max(dx, dy)
 
             // Clamp size
@@ -347,23 +363,14 @@ class ResizableCircularView: CircularContentView {
 
     // MARK: - Cursor & Visual
     private func updateCursor() {
-        if cursorPushed {
-            NSCursor.pop()
-            cursorPushed = false
-        }
-
         if mode == .resizing || isHoveringEdge {
-            // Horizontal double arrow for resize
-            NSCursor.resizeLeftRight.push()
-            cursorPushed = true
+            NSCursor.resizeLeftRight.set()
         } else if mode == .dragging {
-            // Closed hand while dragging
-            NSCursor.closedHand.push()
-            cursorPushed = true
+            NSCursor.closedHand.set()
         } else if isHoveringInside {
-            // Open hand for drag area
-            NSCursor.openHand.push()
-            cursorPushed = true
+            NSCursor.openHand.set()
+        } else {
+            NSCursor.arrow.set()
         }
     }
 
@@ -372,9 +379,5 @@ class ResizableCircularView: CircularContentView {
         CATransaction.setAnimationDuration(0.15)
         edgeHighlightLayer?.opacity = isHoveringEdge ? 1.0 : 0.0
         CATransaction.commit()
-    }
-
-    deinit {
-        if cursorPushed { NSCursor.pop() }
     }
 }

@@ -104,7 +104,7 @@ Edit `Casks/iris.rb`:
 
 ### 5. Create GitHub Release
 
-1. Go to https://github.com/ahmetb/Iris/releases/new
+1. Go to https://github.com/rizkydarm/Iris/releases/new
 2. Create a new tag: `v1.0.0`
 3. Upload `Iris-v1.0.0.zip`
 4. Add release notes
@@ -161,15 +161,15 @@ open build/Build/Products/Release/Iris.app
 ### GitHub Releases
 
 Users can download directly from:
-https://github.com/ahmetb/Iris/releases
+https://github.com/rizkydarm/Iris/releases
 
 ### Homebrew Cask
 
 Users can install via Homebrew:
 
 ```bash
-brew tap ahmetb/iris https://github.com/ahmetb/Iris
-brew install --cask ahmetb/iris/iris
+brew tap rizkydarm/iris https://github.com/rizkydarm/Iris
+brew install --cask rizkydarm/iris/iris
 ```
 
 ⚠️ **macOS will show a warning about the unsigned application binary**. Users will need to:

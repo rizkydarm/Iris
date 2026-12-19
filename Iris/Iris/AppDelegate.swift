@@ -1,7 +1,10 @@
 import Cocoa
 import Sparkle
+import os.log
 
 class AppDelegate: NSObject, NSApplicationDelegate {
+
+    private static let logger = Logger(subsystem: "com.iris.app", category: "AppDelegate")
 
     private var cameraManager: CameraManager!
     private var circularWindow: CircularWindow?
@@ -16,24 +19,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     )
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
-        debugLog("applicationDidFinishLaunching started")
+        Self.logger.debug("applicationDidFinishLaunching started")
 
         // Initialize camera manager
         cameraManager = CameraManager()
-        debugLog("CameraManager initialized")
+        Self.logger.debug("CameraManager initialized")
 
         // Initialize menu bar controller immediately (so user sees the icon)
         menuBarController = MenuBarController(cameraManager: cameraManager)
         menuBarController.updaterController = updaterController
-        debugLog("MenuBarController initialized")
+        Self.logger.debug("MenuBarController initialized")
         menuBarController.setupMenuBar()
-        debugLog("Menu bar setup complete")
+        Self.logger.debug("Menu bar setup complete")
 
         HotkeyManager.shared.setToggleAction { [weak self] in
             self?.menuBarController.toggleWindow()
         }
+        HotkeyManager.shared.setRegistrationFailedCallback { [weak self] message in
+            Self.logger.error("Hotkey registration failed: \(message)")
+            DispatchQueue.main.async {
+                self?.showHotkeyError(message)
+            }
+        }
         HotkeyManager.shared.startMonitoring()
-        debugLog("HotkeyManager initialized")
+        Self.logger.debug("HotkeyManager initialized")
 
         // Request camera permission and setup
         Task {
@@ -50,7 +59,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     )
 
                     // Set up right-click menu on window
-                    circularWindow?.menuProvider = { [weak self] in
+                    circularWindow?.menuProvider = { [weak self = self] in
                         self?.menuBarController.createMenu()
                     }
 
@@ -95,25 +104,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = "Camera Access Required"
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
+
+        let isPermissionDenied = (error as? CameraError) == .permissionDenied
+        if isPermissionDenied {
+            alert.addButton(withTitle: "Open System Settings")
+        }
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+
+        let response = alert.runModal()
+        if isPermissionDenied && response == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
-    private func debugLog(_ message: String) {
-        let logMessage = "[\(Date())] Iris: \(message)\n"
-        let logPath = "/tmp/iris_debug.log"
-
-        if let data = logMessage.data(using: .utf8) {
-            if FileManager.default.fileExists(atPath: logPath) {
-                if let handle = FileHandle(forWritingAtPath: logPath) {
-                    handle.seekToEndOfFile()
-                    handle.write(data)
-                    handle.closeFile()
-                }
-            } else {
-                FileManager.default.createFile(atPath: logPath, contents: data, attributes: nil)
-            }
-        }
-        print(logMessage, terminator: "")
+    private func showHotkeyError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Global Hotkey Unavailable"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }

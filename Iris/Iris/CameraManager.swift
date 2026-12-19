@@ -1,5 +1,5 @@
 import Foundation
-import AVFoundation
+@preconcurrency import AVFoundation
 import AppKit
 
 enum CameraError: Error, LocalizedError {
@@ -22,9 +22,10 @@ enum CameraError: Error, LocalizedError {
     }
 }
 
-class CameraManager: NSObject {
+class CameraManager: NSObject, @unchecked Sendable {
 
     // MARK: - Properties
+    private let sessionQueue = DispatchQueue(label: "com.iris.app.camera.session", qos: .userInitiated)
     private var captureSession: AVCaptureSession?
     private var videoDevice: AVCaptureDevice?
     private var videoInput: AVCaptureDeviceInput?
@@ -128,51 +129,66 @@ class CameraManager: NSObject {
             throw CameraError.permissionDenied
         }
 
-        // Create session
-        let session = AVCaptureSession()
-        session.beginConfiguration()
+        // Configure session on dedicated serial queue
+        let savedDeviceID = PreferencesManager.shared.selectedCameraID
+        let configuredDevice: AVCaptureDevice = try await withCheckedThrowingContinuation { continuation in
+            sessionQueue.async { [weak self] in
+                guard let self = self else {
+                    continuation.resume(throwing: CameraError.sessionConfigurationFailed)
+                    return
+                }
 
-        // Get video device
-        let selectedDevice: AVCaptureDevice?
-        if let device = device {
-            selectedDevice = device
-        } else if let savedDeviceID = PreferencesManager.shared.selectedCameraID {
-            // Try to restore saved camera
-            selectedDevice = Self.availableCameras().first { $0.uniqueID == savedDeviceID }
-                ?? AVCaptureDevice.default(for: .video)
-        } else {
-            selectedDevice = AVCaptureDevice.default(for: .video)
+                let session = AVCaptureSession()
+                session.beginConfiguration()
+
+                // Get video device
+                let selectedDevice: AVCaptureDevice?
+                if let device = device {
+                    selectedDevice = device
+                } else if let savedDeviceID = savedDeviceID {
+                    // Try to restore saved camera
+                    selectedDevice = Self.availableCameras().first { $0.uniqueID == savedDeviceID }
+                        ?? AVCaptureDevice.default(for: .video)
+                } else {
+                    selectedDevice = AVCaptureDevice.default(for: .video)
+                }
+
+                guard let videoDevice = selectedDevice else {
+                    session.commitConfiguration()
+                    continuation.resume(throwing: CameraError.noDeviceAvailable)
+                    return
+                }
+
+                do {
+                    let input = try AVCaptureDeviceInput(device: videoDevice)
+                    guard session.canAddInput(input) else {
+                        session.commitConfiguration()
+                        continuation.resume(throwing: CameraError.cannotAddInput)
+                        return
+                    }
+                    session.addInput(input)
+
+                    if session.canSetSessionPreset(.high) {
+                        session.sessionPreset = .high
+                    }
+
+                    session.commitConfiguration()
+
+                    let previewLayer = AVCaptureVideoPreviewLayer(session: session)
+                    previewLayer.videoGravity = .resizeAspectFill
+
+                    self.captureSession = session
+                    self.videoDevice = videoDevice
+                    self.videoInput = input
+                    self.previewLayer = previewLayer
+
+                    continuation.resume(returning: videoDevice)
+                } catch {
+                    session.commitConfiguration()
+                    continuation.resume(throwing: error)
+                }
+            }
         }
-
-        guard let videoDevice = selectedDevice else {
-            session.commitConfiguration()
-            throw CameraError.noDeviceAvailable
-        }
-
-        // Create input
-        let input = try AVCaptureDeviceInput(device: videoDevice)
-        guard session.canAddInput(input) else {
-            session.commitConfiguration()
-            throw CameraError.cannotAddInput
-        }
-        session.addInput(input)
-
-        // Set session preset
-        if session.canSetSessionPreset(.high) {
-            session.sessionPreset = .high
-        }
-
-        session.commitConfiguration()
-
-        // Create preview layer
-        let previewLayer = AVCaptureVideoPreviewLayer(session: session)
-        previewLayer.videoGravity = .resizeAspectFill
-
-        // Store references
-        self.captureSession = session
-        self.videoDevice = videoDevice
-        self.videoInput = input
-        self.previewLayer = previewLayer
 
         // Don't persist here: if the saved camera was unavailable and we fell
         // back to the default, we want to keep the user's original choice so
@@ -182,38 +198,38 @@ class CameraManager: NSObject {
 
         // Defensive: if the device was hot-replugged shortly before launch,
         // a freshly created AVCaptureDeviceInput sometimes attaches but
-        // produces no frames until the input is cycled. Rebuild once after
-        // setup so the user doesn't have to re-pick the same camera from
-        // the menu to get video.
-        if let savedID = PreferencesManager.shared.selectedCameraID,
-           videoDevice.uniqueID == savedID {
-            Task { [weak self] in
-                try? await self?.rebuildInput(for: videoDevice)
-            }
+        // produces no frames until the input is cycled. Rebuild once on
+        // sessionQueue before returning so startSession() runs cleanly after it.
+        if let savedID = savedDeviceID, configuredDevice.uniqueID == savedID {
+            try? await rebuildInput(for: configuredDevice)
         }
     }
 
     // MARK: - Session Control
     func startSession() {
-        guard let session = captureSession, !session.isRunning else { return }
-
-        DispatchQueue.global(qos: .userInitiated).async {
+        sessionQueue.async { [weak self] in
+            guard let session = self?.captureSession, !session.isRunning else { return }
             session.startRunning()
         }
     }
 
     func stopSession() {
-        guard let session = captureSession, session.isRunning else { return }
-
-        DispatchQueue.global(qos: .userInitiated).async {
+        sessionQueue.async { [weak self] in
+            guard let session = self?.captureSession, session.isRunning else { return }
             session.stopRunning()
         }
     }
 
     // MARK: - Device Enumeration
     static func availableCameras() -> [AVCaptureDevice] {
+        let deviceTypes: [AVCaptureDevice.DeviceType]
+        if #available(macOS 14.0, *) {
+            deviceTypes = [.builtInWideAngleCamera, .external, .continuityCamera]
+        } else {
+            deviceTypes = [.builtInWideAngleCamera, .externalUnknown]
+        }
         let discoverySession = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .externalUnknown],
+            deviceTypes: deviceTypes,
             mediaType: .video,
             position: .unspecified
         )
@@ -228,47 +244,64 @@ class CameraManager: NSObject {
         PreferencesManager.shared.selectedCameraID = device.uniqueID
     }
 
-    /// Rebuilds the capture input for `device` without touching the saved
-    /// preference. Used for non-user-initiated switches (wake recovery,
-    /// preferred-camera reconnect) so a transient fallback never overwrites
-    /// the user's actual choice.
+    /// Rebuilds the capture input for `device` atomically on `sessionQueue`
+    /// without touching the saved preference. Used for non-user-initiated
+    /// switches (wake recovery, preferred-camera reconnect) so a transient
+    /// fallback never overwrites the user's actual choice.
     private func rebuildInput(for device: AVCaptureDevice) async throws {
-        guard let session = captureSession else { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            sessionQueue.async { [weak self] in
+                guard let self = self, let session = self.captureSession else {
+                    continuation.resume()
+                    return
+                }
 
-        let wasRunning = session.isRunning
-        if wasRunning {
-            stopSession()
-            // Wait a bit for session to stop
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+                let wasRunning = session.isRunning
+                if wasRunning {
+                    session.stopRunning()
+                }
 
-        session.beginConfiguration()
+                session.beginConfiguration()
 
-        // Remove old input
-        if let oldInput = videoInput {
-            session.removeInput(oldInput)
-        }
+                let oldInput = self.videoInput
+                if let oldInput = oldInput {
+                    session.removeInput(oldInput)
+                }
 
-        // Add new input
-        let newInput = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(newInput) else {
-            // Try to restore old input
-            if let oldInput = videoInput, session.canAddInput(oldInput) {
-                session.addInput(oldInput)
+                do {
+                    let newInput = try AVCaptureDeviceInput(device: device)
+                    guard session.canAddInput(newInput) else {
+                        if let oldInput = oldInput, session.canAddInput(oldInput) {
+                            session.addInput(oldInput)
+                        }
+                        session.commitConfiguration()
+                        if wasRunning {
+                            session.startRunning()
+                        }
+                        continuation.resume(throwing: CameraError.cannotAddInput)
+                        return
+                    }
+                    session.addInput(newInput)
+                    session.commitConfiguration()
+
+                    self.videoDevice = device
+                    self.videoInput = newInput
+
+                    if wasRunning {
+                        session.startRunning()
+                    }
+                    continuation.resume()
+                } catch {
+                    if let oldInput = oldInput, session.canAddInput(oldInput) {
+                        session.addInput(oldInput)
+                    }
+                    session.commitConfiguration()
+                    if wasRunning {
+                        session.startRunning()
+                    }
+                    continuation.resume(throwing: error)
+                }
             }
-            session.commitConfiguration()
-            throw CameraError.cannotAddInput
-        }
-        session.addInput(newInput)
-
-        session.commitConfiguration()
-
-        // Update references
-        self.videoDevice = device
-        self.videoInput = newInput
-
-        if wasRunning {
-            startSession()
         }
     }
 }

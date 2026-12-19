@@ -5,11 +5,10 @@ Iris is a macOS application that displays a webcam feed in a circular, always-on
 
 ## Core Development Principles
 
-### 1. No Xcode IDE Required
-- All development must be possible via command-line tools
-- Provide `build.sh` and `run.sh` scripts for easy compilation and launch
-- Use `xcodebuild` for building, not Xcode IDE
-- Developer should only need: macOS, Command Line Tools, and a terminal
+### 1. CLI-First Build Workflow
+- All development and builds must be runnable from the terminal without opening Xcode IDE
+- Provide `build.sh`, `run.sh`, and `clean.sh` scripts for easy compilation and launch
+- Use `xcodebuild` for building (requires full Xcode installed for macOS app bundles)
 
 ### 2. Design-First Approach
 - Every feature has a corresponding `design/*.md` file
@@ -71,16 +70,23 @@ iris/
 │   ├── 02-circular-window.md
 │   ├── 03-menu-bar.md
 │   ├── 04-resize-interaction.md
-│   └── 05-preferences.md
+│   ├── 05-preferences.md
+│   ├── 07-menu-bar-icon.md
+│   ├── 08-hotkey-toggle.md
+│   └── 09-check-for-updates.md
 ├── Iris/                     # Xcode project
 │   ├── Iris.xcodeproj
-│   ├── Iris/                 # Source code
-│   │   ├── AppDelegate.swift
-│   │   ├── CameraManager.swift
-│   │   ├── CircularWindow.swift
-│   │   ├── MenuBarController.swift
-│   │   └── ...
-│   └── Resources/
+│   ├── Iris.entitlements
+│   └── Iris/                 # Source code
+│       ├── main.swift
+│       ├── AppDelegate.swift
+│       ├── CameraManager.swift
+│       ├── CircularWindow.swift
+│       ├── CircularContentView.swift
+│       ├── MenuBarController.swift
+│       ├── HotkeyManager.swift
+│       ├── PreferencesManager.swift
+│       └── Assets.xcassets/
 ├── build.sh                  # Build script
 ├── run.sh                    # Run script
 └── clean.sh                  # Clean build artifacts
@@ -139,10 +145,9 @@ iris/
 - Better documentation and examples for custom window management
 - More mature APIs for menu bar applications
 
-### Why Not Use Third-Party Frameworks?
-- Keep dependencies minimal
-- Native APIs are well-suited for this use case
-- Easier to maintain and debug
+### Minimal Third-Party Dependencies
+- Keep dependencies minimal; prefer native macOS APIs (AppKit, AVFoundation, ServiceManagement, Carbon)
+- **Sparkle** (`2.9.0+`) is the sole third-party dependency, used for signed in-app auto-updates
 
 ## Agent Workflow
 

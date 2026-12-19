@@ -17,6 +17,7 @@ class PreferencesManager {
         static let selectedCameraID = "com.iris.app.selectedCameraID"
         static let launchAtLogin = "com.iris.app.launchAtLogin"
         static let mirrorView = "com.iris.app.mirrorView"
+        static let iconStyle = "com.iris.app.iconStyle"
         static let firstLaunch = "com.iris.app.firstLaunch"
         static let toggleHotkeyEnabled = "com.iris.app.toggleHotkeyEnabled"
         static let toggleHotkeyKeyCode = "com.iris.app.toggleHotkeyKeyCode"
@@ -35,15 +36,24 @@ class PreferencesManager {
     }
 
     // MARK: - Window Position
-    var windowPosition: CGPoint {
+    var windowPosition: CGPoint? {
         get {
+            guard defaults.object(forKey: Keys.windowX) != nil,
+                  defaults.object(forKey: Keys.windowY) != nil else {
+                return nil
+            }
             let x = defaults.double(forKey: Keys.windowX)
             let y = defaults.double(forKey: Keys.windowY)
             return CGPoint(x: x, y: y)
         }
         set {
-            defaults.set(Double(newValue.x), forKey: Keys.windowX)
-            defaults.set(Double(newValue.y), forKey: Keys.windowY)
+            if let point = newValue {
+                defaults.set(Double(point.x), forKey: Keys.windowX)
+                defaults.set(Double(point.y), forKey: Keys.windowY)
+            } else {
+                defaults.removeObject(forKey: Keys.windowX)
+                defaults.removeObject(forKey: Keys.windowY)
+            }
         }
     }
 
@@ -92,6 +102,19 @@ class PreferencesManager {
         }
         set {
             defaults.set(newValue, forKey: Keys.mirrorView)
+        }
+    }
+
+    // MARK: - Menu Bar Icon Style
+    var iconStyle: Int {
+        get {
+            if defaults.object(forKey: Keys.iconStyle) == nil {
+                return MenuBarIconStyle.almondEye.rawValue
+            }
+            return defaults.integer(forKey: Keys.iconStyle)
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.iconStyle)
         }
     }
 

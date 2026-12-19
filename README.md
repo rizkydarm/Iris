@@ -31,8 +31,8 @@ Install via Homebrew using the custom tap (you'll receive version updates
 automatically if you install it via Homebrew):
 
 ```bash
-brew tap ahmetb/iris https://github.com/ahmetb/Iris
-brew install --cask ahmetb/iris/iris
+brew tap rizkydarm/iris https://github.com/rizkydarm/Iris
+brew install --cask rizkydarm/iris/iris
 ```
 
 ⚠️ **macOS will show a warning about the unsigned application binary**. This is normal for open-source apps distributed outside the Mac App Store. To solve this:

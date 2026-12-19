@@ -17,9 +17,9 @@ let package = Package(
             ],
             path: "Iris/Iris",
             exclude: [
+                "AppIconGenerator.swift",
                 "Assets.xcassets",
                 "Info.plist",
-                "Iris.entitlements",
             ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),

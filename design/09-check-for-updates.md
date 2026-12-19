@@ -27,7 +27,7 @@ GitHub Actions (on tag push)
   └── commits appcast.xml + Casks/iris.rb to main
 
 Iris.app (Sparkle framework, embedded)
-  ├── SUFeedURL → https://raw.githubusercontent.com/ahmetb/Iris/main/appcast.xml
+  ├── SUFeedURL → https://raw.githubusercontent.com/rizkydarm/Iris/main/appcast.xml
   ├── SUPublicEDKey → verifies the enclosure signature
   └── SUEnableAutomaticChecks → daily scheduled checks, no consent prompt
 ```
