@@ -562,6 +562,11 @@ class MenuBarController: NSObject {
         mirrorItem.state = PreferencesManager.shared.mirrorView ? .on : .off
         menu.addItem(mirrorItem)
 
+        // Window Shape submenu
+        let shapeMenuItem = NSMenuItem(title: "Window Shape", action: nil, keyEquivalent: "")
+        shapeMenuItem.submenu = createPreviewShapeSubmenu()
+        menu.addItem(shapeMenuItem)
+
         menu.addItem(NSMenuItem.separator())
 
         // Launch at login
@@ -638,6 +643,25 @@ class MenuBarController: NSObject {
                 item.state = .on
             }
 
+            menu.addItem(item)
+        }
+
+        return menu
+    }
+
+    private func createPreviewShapeSubmenu() -> NSMenu {
+        let menu = NSMenu()
+        let currentShape = PreferencesManager.shared.previewShape
+
+        for shape in PreviewShape.allCases {
+            let item = NSMenuItem(
+                title: shape.displayName,
+                action: #selector(selectPreviewShape(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = shape.rawValue
+            item.state = (shape == currentShape) ? .on : .off
             menu.addItem(item)
         }
 
@@ -751,6 +775,14 @@ class MenuBarController: NSObject {
 
         // Update the window
         circularWindow?.setMirrored(newValue)
+    }
+
+    @objc func selectPreviewShape(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let shape = PreviewShape(rawValue: rawValue) else { return }
+        PreferencesManager.shared.previewShape = shape
+        circularWindow?.setShape(shape)
+        Self.logger.debug("Preview shape changed to: \(shape.displayName)")
     }
 
     @objc func selectIconStyle(_ sender: NSMenuItem) {

@@ -6,6 +6,21 @@ class CircularContentView: NSView {
     private var maskLayer: CAShapeLayer?
     private(set) var previewLayer: AVCaptureVideoPreviewLayer?
 
+    var shape: PreviewShape = .circle {
+        didSet {
+            if oldValue != shape {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                updateMask()
+                CATransaction.commit()
+            }
+        }
+    }
+
+    var rectangleCornerRadius: CGFloat {
+        min(16, min(bounds.width, bounds.height) * 0.08)
+    }
+
     // MARK: - Initialization
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -23,7 +38,7 @@ class CircularContentView: NSView {
     override func updateLayer() {
         guard let layer = self.layer else { return }
 
-        // Background color (visible inside circle)
+        // Background color (visible inside mask)
         layer.backgroundColor = NSColor.black.cgColor
 
         // Update mask without animation
@@ -45,7 +60,7 @@ class CircularContentView: NSView {
             previewLayer.frame = bounds
         }
 
-        // Update circular mask
+        // Update shape mask
         updateMask()
 
         CATransaction.commit()
@@ -54,25 +69,37 @@ class CircularContentView: NSView {
     func updateMask() {
         guard let layer = self.layer else { return }
 
-        // Create circular mask
-        let diameter = min(bounds.width, bounds.height)
-        let rect = CGRect(
-            x: (bounds.width - diameter) / 2,
-            y: (bounds.height - diameter) / 2,
-            width: diameter,
-            height: diameter
-        )
+        let path: CGPath
+        switch shape {
+        case .circle:
+            let diameter = min(bounds.width, bounds.height)
+            let rect = CGRect(
+                x: (bounds.width - diameter) / 2,
+                y: (bounds.height - diameter) / 2,
+                width: diameter,
+                height: diameter
+            )
+            path = CGPath(ellipseIn: rect, transform: nil)
+        case .rectangle:
+            let radius = rectangleCornerRadius
+            path = CGPath(
+                roundedRect: bounds,
+                cornerWidth: radius,
+                cornerHeight: radius,
+                transform: nil
+            )
+        }
 
         // Reuse existing mask layer or create new one
         if maskLayer == nil {
             maskLayer = CAShapeLayer()
         }
 
-        maskLayer?.path = CGPath(ellipseIn: rect, transform: nil)
+        maskLayer?.path = path
         layer.mask = maskLayer
 
-        // Update shadow to circular shape
-        layer.shadowPath = maskLayer?.path
+        // Update shadow to match shape
+        layer.shadowPath = path
         layer.shadowColor = NSColor.black.cgColor
         layer.shadowOpacity = 0.5
         layer.shadowRadius = 10

@@ -73,7 +73,8 @@ iris/
 │   ├── 05-preferences.md
 │   ├── 07-menu-bar-icon.md
 │   ├── 08-hotkey-toggle.md
-│   └── 09-check-for-updates.md
+│   ├── 09-check-for-updates.md
+│   └── 10-preview-shape.md
 ├── Iris/                     # Xcode project
 │   ├── Iris.xcodeproj
 │   ├── Iris.entitlements

@@ -2,6 +2,18 @@ import Foundation
 import CoreGraphics
 import Cocoa
 
+enum PreviewShape: String, CaseIterable {
+    case circle
+    case rectangle
+
+    var displayName: String {
+        switch self {
+        case .circle: return "Circle"
+        case .rectangle: return "Rectangle (Native Aspect)"
+        }
+    }
+}
+
 class PreferencesManager {
 
     static let shared = PreferencesManager()
@@ -17,6 +29,7 @@ class PreferencesManager {
         static let selectedCameraID = "com.iris.app.selectedCameraID"
         static let launchAtLogin = "com.iris.app.launchAtLogin"
         static let mirrorView = "com.iris.app.mirrorView"
+        static let previewShape = "com.iris.app.previewShape"
         static let iconStyle = "com.iris.app.iconStyle"
         static let firstLaunch = "com.iris.app.firstLaunch"
         static let toggleHotkeyEnabled = "com.iris.app.toggleHotkeyEnabled"
@@ -102,6 +115,20 @@ class PreferencesManager {
         }
         set {
             defaults.set(newValue, forKey: Keys.mirrorView)
+        }
+    }
+
+    // MARK: - Preview Shape
+    var previewShape: PreviewShape {
+        get {
+            guard let raw = defaults.string(forKey: Keys.previewShape),
+                  let shape = PreviewShape(rawValue: raw) else {
+                return .circle
+            }
+            return shape
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.previewShape)
         }
     }
 

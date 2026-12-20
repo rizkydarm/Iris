@@ -66,6 +66,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     // Give the window to the menu bar controller
                     menuBarController.setWindow(circularWindow!)
 
+                    // Keep rectangle aspect ratio synced when switching cameras
+                    cameraManager.onCameraDidChange = { [weak self = self] in
+                        self?.circularWindow?.updateAspectRatio()
+                    }
+
                     // Show window if it was visible last time
                     if PreferencesManager.shared.windowVisible {
                         circularWindow?.show()

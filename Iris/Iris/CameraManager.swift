@@ -33,6 +33,15 @@ class CameraManager: NSObject, @unchecked Sendable {
     var previewLayer: AVCaptureVideoPreviewLayer?
     var isSessionRunning: Bool { captureSession?.isRunning ?? false }
     var currentDevice: AVCaptureDevice? { videoDevice }
+    var onCameraDidChange: (() -> Void)?
+
+    /// Native width/height aspect ratio of the active camera's video format.
+    var currentAspectRatio: CGFloat {
+        guard let device = videoDevice else { return 16.0 / 9.0 }
+        let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        guard dimensions.width > 0, dimensions.height > 0 else { return 16.0 / 9.0 }
+        return CGFloat(dimensions.width) / CGFloat(dimensions.height)
+    }
 
     // MARK: - Init
     override init() {
@@ -289,6 +298,9 @@ class CameraManager: NSObject, @unchecked Sendable {
 
                     if wasRunning {
                         session.startRunning()
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onCameraDidChange?()
                     }
                     continuation.resume()
                 } catch {

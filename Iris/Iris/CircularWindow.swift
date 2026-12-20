@@ -12,22 +12,33 @@ class CircularWindow: NSWindow {
     init(cameraManager: CameraManager, size: CGFloat = 200) {
         self.cameraManager = cameraManager
 
+        let initialShape = PreferencesManager.shared.previewShape
+        let aspectRatio = cameraManager.currentAspectRatio
+        let windowDimensions = Self.dimensions(for: initialShape, baseSize: size, aspectRatio: aspectRatio)
         let screenRect = NSScreen.main?.visibleFrame ?? .zero
 
         let origin: CGPoint
         if let savedPosition = PreferencesManager.shared.windowPosition {
-            let savedRect = CGRect(origin: savedPosition, size: CGSize(width: size, height: size))
+            let savedRect = CGRect(origin: savedPosition, size: windowDimensions)
             if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(savedRect) }) {
                 origin = savedPosition
             } else {
-                origin = CGPoint(x: screenRect.midX - size / 2, y: screenRect.midY - size / 2)
+                origin = CGPoint(
+                    x: screenRect.midX - windowDimensions.width / 2,
+                    y: screenRect.midY - windowDimensions.height / 2
+                )
             }
         } else {
-            origin = CGPoint(x: screenRect.midX - size / 2, y: screenRect.midY - size / 2)
+            origin = CGPoint(
+                x: screenRect.midX - windowDimensions.width / 2,
+                y: screenRect.midY - windowDimensions.height / 2
+            )
         }
 
-        let rect = CGRect(origin: origin, size: CGSize(width: size, height: size))
+        let rect = CGRect(origin: origin, size: windowDimensions)
         self.circularView = ResizableCircularView(frame: NSRect(origin: .zero, size: rect.size))
+        self.circularView.shape = initialShape
+        self.circularView.aspectRatio = aspectRatio
 
         super.init(
             contentRect: rect,
@@ -38,6 +49,16 @@ class CircularWindow: NSWindow {
 
         configureWindow()
         setupVideoPreview()
+    }
+
+    private static func dimensions(for shape: PreviewShape, baseSize: CGFloat, aspectRatio: CGFloat) -> CGSize {
+        switch shape {
+        case .circle:
+            return CGSize(width: baseSize, height: baseSize)
+        case .rectangle:
+            let ratio = max(aspectRatio, 0.25)
+            return CGSize(width: round(baseSize * ratio), height: baseSize)
+        }
     }
 
     private func configureWindow() {
@@ -80,6 +101,59 @@ class CircularWindow: NSWindow {
     func setMirrored(_ mirrored: Bool) {
         circularView.setMirrored(mirrored)
     }
+
+    func setShape(_ newShape: PreviewShape) {
+        let aspectRatio = cameraManager.currentAspectRatio
+        circularView.aspectRatio = aspectRatio
+        circularView.shape = newShape
+        applyLayoutForCurrentShape()
+    }
+
+    func updateAspectRatio() {
+        let aspectRatio = cameraManager.currentAspectRatio
+        circularView.aspectRatio = aspectRatio
+        if circularView.shape == .rectangle {
+            applyLayoutForCurrentShape()
+        }
+    }
+
+    private func applyLayoutForCurrentShape() {
+        let currentFrame = self.frame
+        let center = CGPoint(x: currentFrame.midX, y: currentFrame.midY)
+        let currentBaseSize = max(100, min(circularView.maxBaseSize, PreferencesManager.shared.windowSize))
+        let newSize = Self.dimensions(
+            for: circularView.shape,
+            baseSize: currentBaseSize,
+            aspectRatio: circularView.aspectRatio
+        )
+
+        var newOrigin = CGPoint(
+            x: round(center.x - newSize.width / 2),
+            y: round(center.y - newSize.height / 2)
+        )
+
+        if let visibleFrame = (self.screen ?? NSScreen.main)?.visibleFrame {
+            let maxX = visibleFrame.maxX - newSize.width
+            let maxY = visibleFrame.maxY - newSize.height
+            if maxX >= visibleFrame.minX {
+                newOrigin.x = max(visibleFrame.minX, min(maxX, newOrigin.x))
+            }
+            if maxY >= visibleFrame.minY {
+                newOrigin.y = max(visibleFrame.minY, min(maxY, newOrigin.y))
+            }
+        }
+
+        let newFrame = NSRect(origin: newOrigin, size: newSize)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.setFrame(newFrame, display: true, animate: false)
+        self.invalidateShadow()
+        CATransaction.commit()
+
+        PreferencesManager.shared.windowSize = newSize.height
+        PreferencesManager.shared.windowPosition = newFrame.origin
+    }
 }
 
 // MARK: - ResizableCircularView
@@ -94,6 +168,18 @@ class ResizableCircularView: CircularContentView {
     }
 
     private var mode: InteractionMode = .none
+
+    // MARK: - Aspect Ratio
+    var aspectRatio: CGFloat = 16.0 / 9.0
+
+    override var shape: PreviewShape {
+        didSet {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            updateEdgeHighlightPath()
+            CATransaction.commit()
+        }
+    }
 
     // MARK: - Drag State
     private var dragStartMouseLocation: CGPoint = .zero
@@ -110,11 +196,18 @@ class ResizableCircularView: CircularContentView {
     // MARK: - Constants
     private let edgeThreshold: CGFloat = 18
     private let minSize: CGFloat = 100
-    
-    private var maxSize: CGFloat {
-        // Allow up to the smaller dimension of the current screen
+
+    var maxBaseSize: CGFloat {
+        // Ensure both width and height fit inside the current screen's visible frame
         guard let screen = window?.screen ?? NSScreen.main else { return 800 }
-        return min(screen.visibleFrame.width, screen.visibleFrame.height)
+        let frame = screen.visibleFrame
+        switch shape {
+        case .circle:
+            return min(frame.width, frame.height)
+        case .rectangle:
+            let ratio = max(aspectRatio, 0.25)
+            return min(frame.height, frame.width / ratio)
+        }
     }
 
     private var edgeHighlightLayer: CAShapeLayer?
@@ -168,35 +261,60 @@ class ResizableCircularView: CircularContentView {
     }
 
     private func updateEdgeHighlightPath() {
-        let diameter = min(bounds.width, bounds.height)
         let inset: CGFloat = 1
-        let rect = CGRect(
-            x: (bounds.width - diameter) / 2 + inset,
-            y: (bounds.height - diameter) / 2 + inset,
-            width: diameter - inset * 2,
-            height: diameter - inset * 2
-        )
-        edgeHighlightLayer?.path = CGPath(ellipseIn: rect, transform: nil)
+        switch shape {
+        case .circle:
+            let diameter = min(bounds.width, bounds.height)
+            let rect = CGRect(
+                x: (bounds.width - diameter) / 2 + inset,
+                y: (bounds.height - diameter) / 2 + inset,
+                width: diameter - inset * 2,
+                height: diameter - inset * 2
+            )
+            edgeHighlightLayer?.path = CGPath(ellipseIn: rect, transform: nil)
+        case .rectangle:
+            let rect = bounds.insetBy(dx: inset, dy: inset)
+            let radius = max(0, rectangleCornerRadius - inset)
+            edgeHighlightLayer?.path = CGPath(
+                roundedRect: rect,
+                cornerWidth: radius,
+                cornerHeight: radius,
+                transform: nil
+            )
+        }
         edgeHighlightLayer?.frame = bounds
     }
 
     // MARK: - Hit Testing
     private func isPointNearEdge(_ localPoint: CGPoint) -> Bool {
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2
-        let dx = localPoint.x - center.x
-        let dy = localPoint.y - center.y
-        let distance = sqrt(dx * dx + dy * dy)
-        return distance >= (radius - edgeThreshold) && distance <= radius
+        switch shape {
+        case .circle:
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let radius = min(bounds.width, bounds.height) / 2
+            let dx = localPoint.x - center.x
+            let dy = localPoint.y - center.y
+            let distance = sqrt(dx * dx + dy * dy)
+            return distance >= (radius - edgeThreshold) && distance <= radius
+        case .rectangle:
+            guard bounds.contains(localPoint) else { return false }
+            let innerRect = bounds.insetBy(dx: edgeThreshold, dy: edgeThreshold)
+            return !innerRect.contains(localPoint)
+        }
     }
 
-    private func isPointInsideCircle(_ localPoint: CGPoint) -> Bool {
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2
-        let dx = localPoint.x - center.x
-        let dy = localPoint.y - center.y
-        let distance = sqrt(dx * dx + dy * dy)
-        return distance < (radius - edgeThreshold)
+    private func isPointInsideContent(_ localPoint: CGPoint) -> Bool {
+        switch shape {
+        case .circle:
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let radius = min(bounds.width, bounds.height) / 2
+            let dx = localPoint.x - center.x
+            let dy = localPoint.y - center.y
+            let distance = sqrt(dx * dx + dy * dy)
+            return distance < (radius - edgeThreshold)
+        case .rectangle:
+            let innerRect = bounds.insetBy(dx: edgeThreshold, dy: edgeThreshold)
+            return innerRect.contains(localPoint)
+        }
     }
 
     private func quadrant(for localPoint: CGPoint) -> Quadrant {
@@ -214,12 +332,12 @@ class ResizableCircularView: CircularContentView {
     override func mouseMoved(with event: NSEvent) {
         let localPoint = convert(event.locationInWindow, from: nil)
         let nearEdge = isPointNearEdge(localPoint)
-        let insideCircle = isPointInsideCircle(localPoint)
+        let insideContent = isPointInsideContent(localPoint)
 
-        let changed = (nearEdge != isHoveringEdge) || (insideCircle != isHoveringInside)
+        let changed = (nearEdge != isHoveringEdge) || (insideContent != isHoveringInside)
 
         isHoveringEdge = nearEdge
-        isHoveringInside = insideCircle
+        isHoveringInside = insideContent
 
         if changed {
             updateCursor()
@@ -264,7 +382,7 @@ class ResizableCircularView: CircularContentView {
             case .bottomLeft:
                 anchorCorner = CGPoint(x: windowFrame.maxX, y: windowFrame.maxY)
             }
-        } else if isPointInsideCircle(localPoint) {
+        } else if isPointInsideContent(localPoint) {
             // Start DRAG
             mode = .dragging
             dragStartMouseLocation = NSEvent.mouseLocation
@@ -315,25 +433,26 @@ class ResizableCircularView: CircularContentView {
                 dx = anchorCorner.x - currentMouse.x
                 dy = anchorCorner.y - currentMouse.y
             }
-            var newSize = max(dx, dy)
 
-            // Clamp size
-            newSize = max(minSize, min(maxSize, newSize))
+            let ratio: CGFloat = (shape == .rectangle) ? max(aspectRatio, 0.25) : 1.0
+            let candidateHeight = max(dy, dx / ratio)
+            let newHeight = max(minSize, min(maxBaseSize, candidateHeight))
+            let newWidth = (shape == .rectangle) ? round(newHeight * ratio) : newHeight
 
             // Calculate origin based on anchor position
-            var newOrigin: CGPoint
+            let newOrigin: CGPoint
             switch resizeQuadrant {
             case .topRight:
                 newOrigin = anchorCorner
             case .topLeft:
-                newOrigin = CGPoint(x: anchorCorner.x - newSize, y: anchorCorner.y)
+                newOrigin = CGPoint(x: anchorCorner.x - newWidth, y: anchorCorner.y)
             case .bottomRight:
-                newOrigin = CGPoint(x: anchorCorner.x, y: anchorCorner.y - newSize)
+                newOrigin = CGPoint(x: anchorCorner.x, y: anchorCorner.y - newHeight)
             case .bottomLeft:
-                newOrigin = CGPoint(x: anchorCorner.x - newSize, y: anchorCorner.y - newSize)
+                newOrigin = CGPoint(x: anchorCorner.x - newWidth, y: anchorCorner.y - newHeight)
             }
 
-            let newFrame = NSRect(origin: newOrigin, size: NSSize(width: newSize, height: newSize))
+            let newFrame = NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight))
 
             // Set frame without any animation
             CATransaction.begin()
@@ -347,8 +466,11 @@ class ResizableCircularView: CircularContentView {
     override func mouseUp(with event: NSEvent) {
         if mode == .resizing || mode == .dragging {
             if let window = window {
-                PreferencesManager.shared.windowSize = window.frame.width
+                PreferencesManager.shared.windowSize = window.frame.height
                 PreferencesManager.shared.windowPosition = window.frame.origin
+                if mode == .resizing {
+                    window.invalidateShadow()
+                }
             }
         }
 
@@ -357,7 +479,7 @@ class ResizableCircularView: CircularContentView {
         // Update hover state after releasing
         let localPoint = convert(event.locationInWindow, from: nil)
         isHoveringEdge = isPointNearEdge(localPoint)
-        isHoveringInside = isPointInsideCircle(localPoint)
+        isHoveringInside = isPointInsideContent(localPoint)
         updateCursor()
     }
 
