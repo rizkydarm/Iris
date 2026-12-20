@@ -14,24 +14,44 @@ class CircularWindow: NSWindow {
 
         let initialShape = PreferencesManager.shared.previewShape
         let aspectRatio = cameraManager.currentAspectRatio
-        let windowDimensions = Self.dimensions(for: initialShape, baseSize: size, aspectRatio: aspectRatio)
-        let screenRect = NSScreen.main?.visibleFrame ?? .zero
+        let requestedDimensions = WindowGeometry.dimensions(
+            for: initialShape, baseSize: size, aspectRatio: aspectRatio
+        )
+
+        // Restore the saved position only if it is still on a connected screen.
+        var targetScreen = NSScreen.main
+        var restoredOrigin: CGPoint?
+        if let savedPosition = PreferencesManager.shared.windowPosition {
+            let savedRect = CGRect(origin: savedPosition, size: requestedDimensions)
+            if let screen = NSScreen.screens.first(where: { $0.visibleFrame.intersects(savedRect) }) {
+                targetScreen = screen
+                restoredOrigin = savedPosition
+            }
+        }
+        let visibleFrame = targetScreen?.visibleFrame
+
+        // Clamp the saved size so the window fits the screen it lands on
+        // (e.g. a size saved on a large external monitor, opened on a laptop).
+        let maxSize = WindowGeometry.maxBaseSize(
+            for: initialShape, aspectRatio: aspectRatio, visibleFrame: visibleFrame
+        )
+        let baseSize = WindowGeometry.clampedBaseSize(size, maxSize: maxSize)
+        let windowDimensions = WindowGeometry.dimensions(
+            for: initialShape, baseSize: baseSize, aspectRatio: aspectRatio
+        )
 
         let origin: CGPoint
-        if let savedPosition = PreferencesManager.shared.windowPosition {
-            let savedRect = CGRect(origin: savedPosition, size: windowDimensions)
-            if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(savedRect) }) {
-                origin = savedPosition
-            } else {
-                origin = CGPoint(
-                    x: screenRect.midX - windowDimensions.width / 2,
-                    y: screenRect.midY - windowDimensions.height / 2
+        if let restoredOrigin {
+            if baseSize != size, let visibleFrame {
+                origin = WindowGeometry.clampedOrigin(
+                    restoredOrigin, size: windowDimensions, in: visibleFrame
                 )
+            } else {
+                origin = restoredOrigin
             }
         } else {
-            origin = CGPoint(
-                x: screenRect.midX - windowDimensions.width / 2,
-                y: screenRect.midY - windowDimensions.height / 2
+            origin = WindowGeometry.centeredOrigin(
+                for: windowDimensions, in: visibleFrame ?? .zero
             )
         }
 
@@ -49,16 +69,6 @@ class CircularWindow: NSWindow {
 
         configureWindow()
         setupVideoPreview()
-    }
-
-    private static func dimensions(for shape: PreviewShape, baseSize: CGFloat, aspectRatio: CGFloat) -> CGSize {
-        switch shape {
-        case .circle:
-            return CGSize(width: baseSize, height: baseSize)
-        case .rectangle:
-            let ratio = max(aspectRatio, 0.25)
-            return CGSize(width: round(baseSize * ratio), height: baseSize)
-        }
     }
 
     private func configureWindow() {
@@ -120,8 +130,10 @@ class CircularWindow: NSWindow {
     private func applyLayoutForCurrentShape() {
         let currentFrame = self.frame
         let center = CGPoint(x: currentFrame.midX, y: currentFrame.midY)
-        let currentBaseSize = max(100, min(circularView.maxBaseSize, PreferencesManager.shared.windowSize))
-        let newSize = Self.dimensions(
+        let currentBaseSize = WindowGeometry.clampedBaseSize(
+            PreferencesManager.shared.windowSize, maxSize: circularView.maxBaseSize
+        )
+        let newSize = WindowGeometry.dimensions(
             for: circularView.shape,
             baseSize: currentBaseSize,
             aspectRatio: circularView.aspectRatio
@@ -133,14 +145,7 @@ class CircularWindow: NSWindow {
         )
 
         if let visibleFrame = (self.screen ?? NSScreen.main)?.visibleFrame {
-            let maxX = visibleFrame.maxX - newSize.width
-            let maxY = visibleFrame.maxY - newSize.height
-            if maxX >= visibleFrame.minX {
-                newOrigin.x = max(visibleFrame.minX, min(maxX, newOrigin.x))
-            }
-            if maxY >= visibleFrame.minY {
-                newOrigin.y = max(visibleFrame.minY, min(maxY, newOrigin.y))
-            }
+            newOrigin = WindowGeometry.clampedOrigin(newOrigin, size: newSize, in: visibleFrame)
         }
 
         let newFrame = NSRect(origin: newOrigin, size: newSize)
@@ -187,7 +192,7 @@ class ResizableCircularView: CircularContentView {
 
     // MARK: - Resize State
     private var anchorCorner: CGPoint = .zero
-    private var resizeQuadrant: Quadrant = .bottomRight
+    private var resizeQuadrant: WindowGeometry.Quadrant = .bottomRight
 
     // MARK: - Hover State
     private var isHoveringEdge = false
@@ -195,29 +200,21 @@ class ResizableCircularView: CircularContentView {
 
     // MARK: - Constants
     private let edgeThreshold: CGFloat = 18
-    private let minSize: CGFloat = 100
+    private let minSize: CGFloat = WindowGeometry.minBaseSize
 
     var maxBaseSize: CGFloat {
         // Ensure both width and height fit inside the current screen's visible frame
-        guard let screen = window?.screen ?? NSScreen.main else { return 800 }
-        let frame = screen.visibleFrame
-        switch shape {
-        case .circle:
-            return min(frame.width, frame.height)
-        case .rectangle:
-            let ratio = max(aspectRatio, 0.25)
-            return min(frame.height, frame.width / ratio)
-        }
+        WindowGeometry.maxBaseSize(
+            for: shape,
+            aspectRatio: aspectRatio,
+            visibleFrame: (window?.screen ?? NSScreen.main)?.visibleFrame
+        )
     }
 
     private var edgeHighlightLayer: CAShapeLayer?
 
     // MARK: - Context Menu
     var menuProvider: (() -> NSMenu?)?
-
-    enum Quadrant {
-        case topRight, topLeft, bottomRight, bottomLeft
-    }
 
     // MARK: - Init
     override init(frame frameRect: NSRect) {
@@ -287,45 +284,13 @@ class ResizableCircularView: CircularContentView {
 
     // MARK: - Hit Testing
     private func isPointNearEdge(_ localPoint: CGPoint) -> Bool {
-        switch shape {
-        case .circle:
-            let center = CGPoint(x: bounds.midX, y: bounds.midY)
-            let radius = min(bounds.width, bounds.height) / 2
-            let dx = localPoint.x - center.x
-            let dy = localPoint.y - center.y
-            let distance = sqrt(dx * dx + dy * dy)
-            return distance >= (radius - edgeThreshold) && distance <= radius
-        case .rectangle:
-            guard bounds.contains(localPoint) else { return false }
-            let innerRect = bounds.insetBy(dx: edgeThreshold, dy: edgeThreshold)
-            return !innerRect.contains(localPoint)
-        }
+        WindowGeometry.isNearEdge(localPoint, in: bounds, shape: shape, threshold: edgeThreshold)
     }
 
     private func isPointInsideContent(_ localPoint: CGPoint) -> Bool {
-        switch shape {
-        case .circle:
-            let center = CGPoint(x: bounds.midX, y: bounds.midY)
-            let radius = min(bounds.width, bounds.height) / 2
-            let dx = localPoint.x - center.x
-            let dy = localPoint.y - center.y
-            let distance = sqrt(dx * dx + dy * dy)
-            return distance < (radius - edgeThreshold)
-        case .rectangle:
-            let innerRect = bounds.insetBy(dx: edgeThreshold, dy: edgeThreshold)
-            return innerRect.contains(localPoint)
-        }
-    }
-
-    private func quadrant(for localPoint: CGPoint) -> Quadrant {
-        let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let isRight = localPoint.x >= center.x
-        let isTop = localPoint.y >= center.y
-
-        if isTop && isRight { return .topRight }
-        if isTop && !isRight { return .topLeft }
-        if !isTop && isRight { return .bottomRight }
-        return .bottomLeft
+        WindowGeometry.isInsideContent(
+            localPoint, in: bounds, shape: shape, threshold: edgeThreshold
+        )
     }
 
     // MARK: - Mouse Events
@@ -368,20 +333,11 @@ class ResizableCircularView: CircularContentView {
         if isPointNearEdge(localPoint) {
             // Start RESIZE
             mode = .resizing
-            resizeQuadrant = quadrant(for: localPoint)
-
+            resizeQuadrant = WindowGeometry.quadrant(for: localPoint, in: bounds)
             // Anchor the opposite corner
-            let windowFrame = window.frame
-            switch resizeQuadrant {
-            case .topRight:
-                anchorCorner = CGPoint(x: windowFrame.minX, y: windowFrame.minY)
-            case .topLeft:
-                anchorCorner = CGPoint(x: windowFrame.maxX, y: windowFrame.minY)
-            case .bottomRight:
-                anchorCorner = CGPoint(x: windowFrame.minX, y: windowFrame.maxY)
-            case .bottomLeft:
-                anchorCorner = CGPoint(x: windowFrame.maxX, y: windowFrame.maxY)
-            }
+            anchorCorner = WindowGeometry.anchorCorner(
+                for: resizeQuadrant, windowFrame: window.frame
+            )
         } else if isPointInsideContent(localPoint) {
             // Start DRAG
             mode = .dragging
@@ -413,46 +369,15 @@ class ResizableCircularView: CircularContentView {
             window.setFrameOrigin(newOrigin)
 
         case .resizing:
-            let currentMouse = NSEvent.mouseLocation
-
-            // Calculate signed distance from anchor corner so dragging past
-            // the anchor clamps cleanly to minSize instead of bouncing larger.
-            let dx: CGFloat
-            let dy: CGFloat
-            switch resizeQuadrant {
-            case .topRight:
-                dx = currentMouse.x - anchorCorner.x
-                dy = currentMouse.y - anchorCorner.y
-            case .topLeft:
-                dx = anchorCorner.x - currentMouse.x
-                dy = currentMouse.y - anchorCorner.y
-            case .bottomRight:
-                dx = currentMouse.x - anchorCorner.x
-                dy = anchorCorner.y - currentMouse.y
-            case .bottomLeft:
-                dx = anchorCorner.x - currentMouse.x
-                dy = anchorCorner.y - currentMouse.y
-            }
-
-            let ratio: CGFloat = (shape == .rectangle) ? max(aspectRatio, 0.25) : 1.0
-            let candidateHeight = max(dy, dx / ratio)
-            let newHeight = max(minSize, min(maxBaseSize, candidateHeight))
-            let newWidth = (shape == .rectangle) ? round(newHeight * ratio) : newHeight
-
-            // Calculate origin based on anchor position
-            let newOrigin: CGPoint
-            switch resizeQuadrant {
-            case .topRight:
-                newOrigin = anchorCorner
-            case .topLeft:
-                newOrigin = CGPoint(x: anchorCorner.x - newWidth, y: anchorCorner.y)
-            case .bottomRight:
-                newOrigin = CGPoint(x: anchorCorner.x, y: anchorCorner.y - newHeight)
-            case .bottomLeft:
-                newOrigin = CGPoint(x: anchorCorner.x - newWidth, y: anchorCorner.y - newHeight)
-            }
-
-            let newFrame = NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight))
+            let newFrame = WindowGeometry.resizedFrame(
+                anchor: anchorCorner,
+                quadrant: resizeQuadrant,
+                mouse: NSEvent.mouseLocation,
+                shape: shape,
+                aspectRatio: aspectRatio,
+                minSize: minSize,
+                maxSize: maxBaseSize
+            )
 
             // Set frame without any animation
             CATransaction.begin()
@@ -501,5 +426,182 @@ class ResizableCircularView: CircularContentView {
         CATransaction.setAnimationDuration(0.15)
         edgeHighlightLayer?.opacity = isHoveringEdge ? 1.0 : 0.0
         CATransaction.commit()
+    }
+}
+
+// MARK: - WindowGeometry
+
+/// Pure geometry helpers for window sizing, hit testing, and resizing.
+/// Kept free of AppKit state so they can be unit tested.
+enum WindowGeometry {
+
+    enum Quadrant: CaseIterable {
+        case topRight, topLeft, bottomRight, bottomLeft
+    }
+
+    static let minAspectRatio: CGFloat = 0.25
+    static let minBaseSize: CGFloat = 100
+    static let fallbackMaxBaseSize: CGFloat = 800
+
+    /// Width/height ratio actually applied for a shape (circle is always 1:1).
+    static func effectiveRatio(for shape: PreviewShape, aspectRatio: CGFloat) -> CGFloat {
+        shape == .rectangle ? max(aspectRatio, minAspectRatio) : 1.0
+    }
+
+    /// Window size for a shape. `baseSize` is always the height.
+    static func dimensions(
+        for shape: PreviewShape, baseSize: CGFloat, aspectRatio: CGFloat
+    ) -> CGSize {
+        switch shape {
+        case .circle:
+            return CGSize(width: baseSize, height: baseSize)
+        case .rectangle:
+            let ratio = effectiveRatio(for: shape, aspectRatio: aspectRatio)
+            return CGSize(width: round(baseSize * ratio), height: baseSize)
+        }
+    }
+
+    /// Largest base size whose window still fits inside `visibleFrame`.
+    static func maxBaseSize(
+        for shape: PreviewShape, aspectRatio: CGFloat, visibleFrame: CGRect?
+    ) -> CGFloat {
+        guard let frame = visibleFrame else { return fallbackMaxBaseSize }
+        let ratio = effectiveRatio(for: shape, aspectRatio: aspectRatio)
+        return min(frame.height, frame.width / ratio)
+    }
+
+    /// Clamps to `[minSize, maxSize]`; `minSize` wins if the range is inverted.
+    static func clampedBaseSize(
+        _ size: CGFloat,
+        minSize: CGFloat = WindowGeometry.minBaseSize,
+        maxSize: CGFloat
+    ) -> CGFloat {
+        max(minSize, min(maxSize, size))
+    }
+
+    static func centeredOrigin(for size: CGSize, in frame: CGRect) -> CGPoint {
+        CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+    }
+
+    /// Moves `origin` so a window of `size` stays inside `visibleFrame`
+    /// (per axis, only when the window fits on that axis).
+    static func clampedOrigin(
+        _ origin: CGPoint, size: CGSize, in visibleFrame: CGRect
+    ) -> CGPoint {
+        var result = origin
+        let maxX = visibleFrame.maxX - size.width
+        let maxY = visibleFrame.maxY - size.height
+        if maxX >= visibleFrame.minX {
+            result.x = max(visibleFrame.minX, min(maxX, result.x))
+        }
+        if maxY >= visibleFrame.minY {
+            result.y = max(visibleFrame.minY, min(maxY, result.y))
+        }
+        return result
+    }
+
+    // MARK: Hit testing
+
+    private static func distanceFromCenter(_ point: CGPoint, in bounds: CGRect) -> CGFloat {
+        let dx = point.x - bounds.midX
+        let dy = point.y - bounds.midY
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    static func isNearEdge(
+        _ point: CGPoint, in bounds: CGRect, shape: PreviewShape, threshold: CGFloat
+    ) -> Bool {
+        switch shape {
+        case .circle:
+            let radius = min(bounds.width, bounds.height) / 2
+            let distance = distanceFromCenter(point, in: bounds)
+            return distance >= (radius - threshold) && distance <= radius
+        case .rectangle:
+            guard bounds.contains(point) else { return false }
+            return !bounds.insetBy(dx: threshold, dy: threshold).contains(point)
+        }
+    }
+
+    static func isInsideContent(
+        _ point: CGPoint, in bounds: CGRect, shape: PreviewShape, threshold: CGFloat
+    ) -> Bool {
+        switch shape {
+        case .circle:
+            let radius = min(bounds.width, bounds.height) / 2
+            return distanceFromCenter(point, in: bounds) < (radius - threshold)
+        case .rectangle:
+            return bounds.insetBy(dx: threshold, dy: threshold).contains(point)
+        }
+    }
+
+    static func quadrant(for point: CGPoint, in bounds: CGRect) -> Quadrant {
+        let isRight = point.x >= bounds.midX
+        let isTop = point.y >= bounds.midY
+        switch (isTop, isRight) {
+        case (true, true): return .topRight
+        case (true, false): return .topLeft
+        case (false, true): return .bottomRight
+        case (false, false): return .bottomLeft
+        }
+    }
+
+    // MARK: Resizing
+
+    /// The window corner opposite to the grabbed quadrant; it stays fixed.
+    static func anchorCorner(for quadrant: Quadrant, windowFrame: CGRect) -> CGPoint {
+        switch quadrant {
+        case .topRight: return CGPoint(x: windowFrame.minX, y: windowFrame.minY)
+        case .topLeft: return CGPoint(x: windowFrame.maxX, y: windowFrame.minY)
+        case .bottomRight: return CGPoint(x: windowFrame.minX, y: windowFrame.maxY)
+        case .bottomLeft: return CGPoint(x: windowFrame.maxX, y: windowFrame.maxY)
+        }
+    }
+
+    /// New window frame while resizing from `quadrant` with the mouse at `mouse`.
+    /// Uses signed distance from the anchor so dragging past it clamps to
+    /// `minSize` instead of growing again.
+    static func resizedFrame(
+        anchor: CGPoint,
+        quadrant: Quadrant,
+        mouse: CGPoint,
+        shape: PreviewShape,
+        aspectRatio: CGFloat,
+        minSize: CGFloat,
+        maxSize: CGFloat
+    ) -> CGRect {
+        let dx: CGFloat
+        let dy: CGFloat
+        switch quadrant {
+        case .topRight:
+            dx = mouse.x - anchor.x
+            dy = mouse.y - anchor.y
+        case .topLeft:
+            dx = anchor.x - mouse.x
+            dy = mouse.y - anchor.y
+        case .bottomRight:
+            dx = mouse.x - anchor.x
+            dy = anchor.y - mouse.y
+        case .bottomLeft:
+            dx = anchor.x - mouse.x
+            dy = anchor.y - mouse.y
+        }
+
+        let ratio = effectiveRatio(for: shape, aspectRatio: aspectRatio)
+        let candidateHeight = max(dy, dx / ratio)
+        let height = clampedBaseSize(candidateHeight, minSize: minSize, maxSize: maxSize)
+        let width = (shape == .rectangle) ? round(height * ratio) : height
+
+        let origin: CGPoint
+        switch quadrant {
+        case .topRight:
+            origin = anchor
+        case .topLeft:
+            origin = CGPoint(x: anchor.x - width, y: anchor.y)
+        case .bottomRight:
+            origin = CGPoint(x: anchor.x, y: anchor.y - height)
+        case .bottomLeft:
+            origin = CGPoint(x: anchor.x - width, y: anchor.y - height)
+        }
+        return CGRect(origin: origin, size: CGSize(width: width, height: height))
     }
 }

@@ -41,31 +41,13 @@ class MenuBarController: NSObject {
     private var currentIconStyle: MenuBarIconStyle
     private var hotkeyRecorderPanel: NSPanel?
     var updaterController: SPUStandardUpdaterController?
+    var onRequestSetup: (() -> Void)?
 
     // MARK: - Initialization
     init(cameraManager: CameraManager) {
         self.cameraManager = cameraManager
         self.currentIconStyle = MenuBarIconStyle(rawValue: PreferencesManager.shared.iconStyle) ?? .almondEye
         super.init()
-
-        // Observe camera device changes
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(devicesDidChange),
-            name: .AVCaptureDeviceWasConnected,
-            object: nil
-        )
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(devicesDidChange),
-            name: .AVCaptureDeviceWasDisconnected,
-            object: nil
-        )
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     // MARK: - Setup
@@ -526,14 +508,7 @@ class MenuBarController: NSObject {
         let menu = NSMenu()
 
         // Toggle window item
-        let toggleTitle: String
-        if circularWindow == nil {
-            toggleTitle = "Show Window (Loading...)"
-        } else if circularWindow?.isVisible == true {
-            toggleTitle = "Hide Window"
-        } else {
-            toggleTitle = "Show Window"
-        }
+        let toggleTitle = (circularWindow?.isVisible == true) ? "Hide Window" : "Show Window"
 
         let toggleItem = NSMenuItem(
             title: toggleTitle,
@@ -541,7 +516,6 @@ class MenuBarController: NSObject {
             keyEquivalent: ""
         )
         toggleItem.target = self
-        toggleItem.isEnabled = circularWindow != nil
         menu.addItem(toggleItem)
 
         menu.addItem(NSMenuItem.separator())
@@ -570,13 +544,14 @@ class MenuBarController: NSObject {
         menu.addItem(NSMenuItem.separator())
 
         // Launch at login
+        let launchConfig = Self.launchAtLoginMenuItemConfiguration(for: SMAppService.mainApp.status)
         let launchItem = NSMenuItem(
-            title: "Launch at Login",
+            title: launchConfig.title,
             action: #selector(toggleLaunchAtLogin),
             keyEquivalent: ""
         )
         launchItem.target = self
-        launchItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        launchItem.state = launchConfig.state
         menu.addItem(launchItem)
 
         // Icon Style submenu (for testing different icon designs)
@@ -743,7 +718,8 @@ class MenuBarController: NSObject {
 
     @objc func toggleWindow() {
         guard let window = circularWindow else {
-            // Window not ready yet
+            // Window not created yet (e.g. no camera or denied permission): retry setup.
+            onRequestSetup?()
             return
         }
 
@@ -840,8 +816,8 @@ class MenuBarController: NSObject {
             PreferencesManager.shared.toggleHotkeyModifiers = modifiers.rawValue
             PreferencesManager.shared.toggleHotkeyEnabled = true
 
-            // Attempt to register the hotkey
-            let success = HotkeyManager.shared.restartMonitoring()
+            // Attempt to register the hotkey (recorder displays its own alert on failure)
+            let success = HotkeyManager.shared.restartMonitoring(reportFailure: false)
 
             if success {
                 // Registration succeeded, close panel after delay
@@ -855,7 +831,7 @@ class MenuBarController: NSObject {
                 PreferencesManager.shared.toggleHotkeyModifiers = oldModifiers
                 PreferencesManager.shared.toggleHotkeyEnabled = wasEnabled
                 if wasEnabled {
-                    HotkeyManager.shared.restartMonitoring()
+                    HotkeyManager.shared.restartMonitoring(reportFailure: false)
                 }
 
                 // Show error to user
@@ -876,9 +852,14 @@ class MenuBarController: NSObject {
     }
 
     @objc func toggleLaunchAtLogin() {
-        if isLaunchAtLoginEnabled() {
+        switch SMAppService.mainApp.status {
+        case .enabled:
             disableLaunchAtLogin()
-        } else {
+        case .requiresApproval:
+            SMAppService.openSystemSettingsLoginItems()
+        case .notRegistered, .notFound:
+            enableLaunchAtLogin()
+        @unknown default:
             enableLaunchAtLogin()
         }
     }
@@ -891,44 +872,41 @@ class MenuBarController: NSObject {
         NSApplication.shared.terminate(nil)
     }
 
-    @objc func devicesDidChange() {
-        // Menu will be refreshed on next right-click
-    }
-
     // MARK: - Launch at Login
-    private func isLaunchAtLoginEnabled() -> Bool {
-        if #available(macOS 13.0, *) {
-            return SMAppService.mainApp.status == .enabled
-        } else {
-            return PreferencesManager.shared.launchAtLogin
+    static func launchAtLoginMenuItemConfiguration(
+        for status: SMAppService.Status
+    ) -> (title: String, state: NSControl.StateValue) {
+        switch status {
+        case .enabled:
+            return ("Launch at Login", .on)
+        case .requiresApproval:
+            return ("Launch at Login (Requires Approval)", .mixed)
+        case .notRegistered, .notFound:
+            return ("Launch at Login", .off)
+        @unknown default:
+            return ("Launch at Login", .off)
         }
     }
 
     private func enableLaunchAtLogin() {
-        if #available(macOS 13.0, *) {
-            do {
-                try SMAppService.mainApp.register()
-                PreferencesManager.shared.launchAtLogin = true
-            } catch {
-                showError("Failed to enable launch at login: \(error.localizedDescription)")
+        do {
+            try SMAppService.mainApp.register()
+            let status = SMAppService.mainApp.status
+            PreferencesManager.shared.launchAtLogin = (status == .enabled)
+            if status == .requiresApproval {
+                SMAppService.openSystemSettingsLoginItems()
             }
-        } else {
-            // Fallback for older macOS versions
-            PreferencesManager.shared.launchAtLogin = true
-            showError("Launch at login requires macOS 13 or later.")
+        } catch {
+            showError("Failed to enable launch at login: \(error.localizedDescription)")
         }
     }
 
     private func disableLaunchAtLogin() {
-        if #available(macOS 13.0, *) {
-            do {
-                try SMAppService.mainApp.unregister()
-                PreferencesManager.shared.launchAtLogin = false
-            } catch {
-                showError("Failed to disable launch at login: \(error.localizedDescription)")
-            }
-        } else {
+        do {
+            try SMAppService.mainApp.unregister()
             PreferencesManager.shared.launchAtLogin = false
+        } catch {
+            showError("Failed to disable launch at login: \(error.localizedDescription)")
         }
     }
 

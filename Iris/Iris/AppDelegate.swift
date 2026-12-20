@@ -28,9 +28,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Initialize menu bar controller immediately (so user sees the icon)
         menuBarController = MenuBarController(cameraManager: cameraManager)
         menuBarController.updaterController = updaterController
+        menuBarController.onRequestSetup = { [weak self] in
+            Task { [weak self] in
+                await self?.setupCameraAndWindow(showAlertOnFailure: true)
+            }
+        }
         Self.logger.debug("MenuBarController initialized")
         menuBarController.setupMenuBar()
         Self.logger.debug("Menu bar setup complete")
+
+        cameraManager.onCameraBecameAvailable = { [weak self] in
+            Task { [weak self] in
+                await self?.setupCameraAndWindow(showAlertOnFailure: false)
+            }
+        }
 
         HotkeyManager.shared.setToggleAction { [weak self] in
             self?.menuBarController.toggleWindow()
@@ -46,41 +57,50 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Request camera permission and setup
         Task {
-            do {
-                try await cameraManager.setup(with: nil)
+            await setupCameraAndWindow(showAlertOnFailure: true)
+        }
+    }
 
-                // Initialize window on main thread
-                await MainActor.run {
-                    // Restore or use default size
-                    let size = PreferencesManager.shared.windowSize
-                    circularWindow = CircularWindow(
-                        cameraManager: cameraManager,
-                        size: size
-                    )
+    private var isSettingUpCamera = false
 
-                    // Set up right-click menu on window
-                    circularWindow?.menuProvider = { [weak self = self] in
-                        self?.menuBarController.createMenu()
-                    }
+    @MainActor
+    private func setupCameraAndWindow(showAlertOnFailure: Bool) async {
+        guard circularWindow == nil, !isSettingUpCamera else { return }
+        isSettingUpCamera = true
+        defer { isSettingUpCamera = false }
 
-                    // Give the window to the menu bar controller
-                    menuBarController.setWindow(circularWindow!)
+        do {
+            try await cameraManager.setup(with: nil)
 
-                    // Keep rectangle aspect ratio synced when switching cameras
-                    cameraManager.onCameraDidChange = { [weak self = self] in
-                        self?.circularWindow?.updateAspectRatio()
-                    }
+            // Restore or use default size
+            let size = PreferencesManager.shared.windowSize
+            let window = CircularWindow(
+                cameraManager: cameraManager,
+                size: size
+            )
+            circularWindow = window
 
-                    // Show window if it was visible last time
-                    if PreferencesManager.shared.windowVisible {
-                        circularWindow?.show()
-                    }
-                }
-            } catch {
-                // Show error on main thread
-                await MainActor.run {
-                    showPermissionError(error)
-                }
+            // Set up right-click menu on window
+            window.menuProvider = { [weak self] in
+                self?.menuBarController.createMenu()
+            }
+
+            // Give the window to the menu bar controller
+            menuBarController.setWindow(window)
+
+            // Keep rectangle aspect ratio synced when switching cameras
+            cameraManager.onCameraDidChange = { [weak self] in
+                self?.circularWindow?.updateAspectRatio()
+            }
+
+            // Show window if it was visible last time (or user explicitly requested it)
+            if PreferencesManager.shared.windowVisible || !showAlertOnFailure {
+                window.show()
+            }
+        } catch {
+            Self.logger.error("Camera setup failed: \(error.localizedDescription)")
+            if showAlertOnFailure {
+                showPermissionError(error)
             }
         }
     }
@@ -106,11 +126,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPermissionError(_ error: Error) {
         let alert = NSAlert()
-        alert.messageText = "Camera Access Required"
+        let isPermissionDenied = (error as? CameraError) == .permissionDenied
+        alert.messageText = isPermissionDenied ? "Camera Access Required" : "Camera Unavailable"
         alert.informativeText = error.localizedDescription
         alert.alertStyle = .warning
 
-        let isPermissionDenied = (error as? CameraError) == .permissionDenied
         if isPermissionDenied {
             alert.addButton(withTitle: "Open System Settings")
         }

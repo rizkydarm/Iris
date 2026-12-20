@@ -27,14 +27,14 @@ class HotkeyManager {
     /// Attempts to start monitoring for the configured hotkey.
     /// Returns true if successful, false if registration failed.
     @discardableResult
-    func startMonitoring() -> Bool {
+    func startMonitoring(reportFailure: Bool = true) -> Bool {
         guard PreferencesManager.shared.toggleHotkeyEnabled else { return false }
         stopMonitoring()
 
         let keyCode = PreferencesManager.shared.toggleHotkeyKeyCode
         let modifiers = PreferencesManager.shared.toggleHotkeyModifiers
 
-        let carbonModifiers = carbonModifierFlags(from: modifiers)
+        let carbonModifiers = Self.carbonModifierFlags(from: modifiers)
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
 
@@ -71,8 +71,10 @@ class HotkeyManager {
 
         guard handlerStatus == noErr else {
             Self.logger.error("InstallEventHandler failed with status: \(handlerStatus)")
-            let message = "Failed to install hotkey handler (error \(handlerStatus))"
-            registrationFailedCallback?(message)
+            if reportFailure {
+                let message = "Failed to install hotkey handler (error \(handlerStatus))"
+                registrationFailedCallback?(message)
+            }
             return false
         }
 
@@ -86,8 +88,10 @@ class HotkeyManager {
                 RemoveEventHandler(handler)
                 eventHandler = nil
             }
-            let message = "Hotkey may be in use by another app (error \(registerStatus))"
-            registrationFailedCallback?(message)
+            if reportFailure {
+                let message = "Hotkey may be in use by another app (error \(registerStatus))"
+                registrationFailedCallback?(message)
+            }
             return false
         }
 
@@ -107,12 +111,11 @@ class HotkeyManager {
     }
 
     @discardableResult
-    func restartMonitoring() -> Bool {
-        stopMonitoring()
-        return startMonitoring()
+    func restartMonitoring(reportFailure: Bool = true) -> Bool {
+        return startMonitoring(reportFailure: reportFailure)
     }
 
-    private func carbonModifierFlags(from flags: UInt) -> UInt32 {
+    static func carbonModifierFlags(from flags: UInt) -> UInt32 {
         var carbonFlags: UInt32 = 0
         let nsFlags = NSEvent.ModifierFlags(rawValue: flags)
         if nsFlags.contains(.command) { carbonFlags |= UInt32(cmdKey) }
@@ -243,7 +246,7 @@ class HotkeyRecorderView: NSView {
 
     /// Checks if modifiers include at least one of Command, Option, or Control.
     /// Shift alone is not sufficient as it would conflict with normal typing.
-    private func hasRequiredModifier(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+    static func hasRequiredModifier(_ modifiers: NSEvent.ModifierFlags) -> Bool {
         return modifiers.contains(.command) || modifiers.contains(.option) || modifiers.contains(.control)
     }
 
@@ -262,7 +265,7 @@ class HotkeyRecorderView: NSView {
             let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
             // Require at least Command, Option, or Control (Shift alone is not enough)
-            if !self.hasRequiredModifier(modifiers) {
+            if !Self.hasRequiredModifier(modifiers) {
                 self.label.stringValue = "Need ⌘, ⌥, or ⌃ modifier"
                 return nil
             }

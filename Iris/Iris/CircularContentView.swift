@@ -55,9 +55,9 @@ class CircularContentView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        // Update preview layer frame
+        // Update preview layer geometry
         if let previewLayer = previewLayer {
-            previewLayer.frame = bounds
+            applyPreviewGeometry(to: previewLayer)
         }
 
         // Update shape mask
@@ -120,7 +120,7 @@ class CircularContentView: NSView {
         ]
 
         // Configure and add new preview layer
-        previewLayer.frame = bounds
+        applyPreviewGeometry(to: previewLayer)
         previewLayer.videoGravity = .resizeAspectFill
 
         if let layer = self.layer {
@@ -128,6 +128,13 @@ class CircularContentView: NSView {
         }
 
         self.previewLayer = previewLayer
+    }
+
+    /// Sets bounds + position instead of `frame`: `frame` is undefined when the
+    /// layer has a non-identity transform (used for mirroring).
+    private func applyPreviewGeometry(to previewLayer: CALayer) {
+        previewLayer.bounds = CGRect(origin: .zero, size: bounds.size)
+        previewLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     // MARK: - Mirror View

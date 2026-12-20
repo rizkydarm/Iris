@@ -18,7 +18,7 @@ class PreferencesManager {
 
     static let shared = PreferencesManager()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
     // Preference keys
     private enum Keys {
@@ -195,7 +195,9 @@ class PreferencesManager {
     }
 
     // MARK: - Initialization
-    private init() {
+    /// `defaults` is injectable so tests can use an isolated suite.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         // Mark that we've launched
         if isFirstLaunch {
             // Set defaults for first launch

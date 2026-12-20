@@ -26,6 +26,11 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("ServiceManagement"),
             ]
+        ),
+        .testTarget(
+            name: "IrisTests",
+            dependencies: ["Iris"],
+            path: "Tests/IrisTests"
         )
     ]
 )

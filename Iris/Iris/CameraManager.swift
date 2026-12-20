@@ -26,14 +26,27 @@ class CameraManager: NSObject, @unchecked Sendable {
 
     // MARK: - Properties
     private let sessionQueue = DispatchQueue(label: "com.iris.app.camera.session", qos: .userInitiated)
-    private var captureSession: AVCaptureSession?
-    private var videoDevice: AVCaptureDevice?
+    private let stateLock = NSLock()
+    private var _captureSession: AVCaptureSession?
+    private var _videoDevice: AVCaptureDevice?
     private var videoInput: AVCaptureDeviceInput?
 
+    private var captureSession: AVCaptureSession? {
+        get { stateLock.withLock { _captureSession } }
+        set { stateLock.withLock { _captureSession = newValue } }
+    }
+
+    private var videoDevice: AVCaptureDevice? {
+        get { stateLock.withLock { _videoDevice } }
+        set { stateLock.withLock { _videoDevice = newValue } }
+    }
+
     var previewLayer: AVCaptureVideoPreviewLayer?
+    var isConfigured: Bool { captureSession != nil }
     var isSessionRunning: Bool { captureSession?.isRunning ?? false }
     var currentDevice: AVCaptureDevice? { videoDevice }
     var onCameraDidChange: (() -> Void)?
+    var onCameraBecameAvailable: (() -> Void)?
 
     /// Native width/height aspect ratio of the active camera's video format.
     var currentAspectRatio: CGFloat {
@@ -87,8 +100,18 @@ class CameraManager: NSObject, @unchecked Sendable {
     }
 
     @objc private func deviceWasConnected(_ notification: Notification) {
-        guard let device = notification.object as? AVCaptureDevice,
-              let savedID = PreferencesManager.shared.selectedCameraID,
+        guard let device = notification.object as? AVCaptureDevice else { return }
+
+        // If the app launched without a camera (or setup previously failed),
+        // let the delegate run full setup now that a camera is available.
+        if !isConfigured {
+            DispatchQueue.main.async { [weak self] in
+                self?.onCameraBecameAvailable?()
+            }
+            return
+        }
+
+        guard let savedID = PreferencesManager.shared.selectedCameraID,
               device.uniqueID == savedID else { return }
         // Always rebuild when our preferred camera (re)connects: covers both
         // "we were on a fallback" and "we're nominally on it but the input
@@ -183,13 +206,11 @@ class CameraManager: NSObject, @unchecked Sendable {
 
                     session.commitConfiguration()
 
-                    let previewLayer = AVCaptureVideoPreviewLayer(session: session)
-                    previewLayer.videoGravity = .resizeAspectFill
-
-                    self.captureSession = session
-                    self.videoDevice = videoDevice
                     self.videoInput = input
-                    self.previewLayer = previewLayer
+                    self.stateLock.withLock {
+                        self._captureSession = session
+                        self._videoDevice = videoDevice
+                    }
 
                     continuation.resume(returning: videoDevice)
                 } catch {
@@ -205,6 +226,13 @@ class CameraManager: NSObject, @unchecked Sendable {
         // only updated when the user explicitly picks a camera via
         // switchToCamera().
 
+        // Create the preview layer on the main thread (CALayer is main-thread UI state).
+        await MainActor.run {
+            if let session = self.captureSession {
+                self.makePreviewLayer(for: session)
+            }
+        }
+
         // Defensive: if the device was hot-replugged shortly before launch,
         // a freshly created AVCaptureDeviceInput sometimes attaches but
         // produces no frames until the input is cycled. Rebuild once on
@@ -212,6 +240,15 @@ class CameraManager: NSObject, @unchecked Sendable {
         if let savedID = savedDeviceID, configuredDevice.uniqueID == savedID {
             try? await rebuildInput(for: configuredDevice)
         }
+    }
+
+    @MainActor
+    @discardableResult
+    func makePreviewLayer(for session: AVCaptureSession) -> AVCaptureVideoPreviewLayer {
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        self.previewLayer = layer
+        return layer
     }
 
     // MARK: - Session Control
